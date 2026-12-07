@@ -2420,6 +2420,11 @@ if (typeof module !== 'undefined') module.exports = { normText, fixRupee, fmt2, 
       if (j.err === 'noaccess') throw new Error('No access for ' + j.email + '. Ask your admin to add this email.');
       throw new Error(j.err || 'Sign-in failed');
     }
+    /* the team server's own 30-day pass replaces Google's 1-hour token, so people stay signed in */
+    if (j.sess && /^uf1:/.test(j.sess) && j.sessExp > Date.now()) {
+      drive.token = j.sess; drive.exp = j.sessExp - 60000;
+      lsSet(AUTH_KEY, JSON.stringify({ t: drive.token, exp: drive.exp }));
+    }
     applyMe(j.email, j.role);
     lsSet('teamEmail', j.email);
     lsSet('teamMe', JSON.stringify({ email: j.email, role: j.role }));

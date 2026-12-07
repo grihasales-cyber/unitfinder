@@ -58,9 +58,13 @@ function handle(req) {
   if (!user) return { ok: false, err: 'noaccess', email: who.email };
   const admin = user.role === 'admin';
   switch (req.act) {
-    case 'me':
+    case 'me': {
       touch(who.email);
-      return { ok: true, email: who.email, name: who.name, role: user.role };
+      /* a 30-day pass from this server, renewed each time the app opens, so people are not signed out
+         when Google's 1-hour sign-in token runs out. Removing someone in Users still blocks them at once. */
+      const sess = sessMake(who.email);
+      return { ok: true, email: who.email, name: who.name, role: user.role, sess: sess.tok, sessExp: sess.exp };
+    }
     case 'drive':
       return driveCall(String(req.path || ''), String(req.range || ''));
     case 'tree':
@@ -82,8 +86,31 @@ function handle(req) {
 }
 
 /* ---------- sign-in check ---------- */
+const SESS_DAYS = 30;
+function sessKey() {
+  const props = PropertiesService.getScriptProperties();
+  let k = props.getProperty('sessKey');
+  if (!k) { k = Utilities.getUuid() + Utilities.getUuid(); props.setProperty('sessKey', k); }
+  return k;
+}
+function sessSig(body) { return Utilities.base64EncodeWebSafe(Utilities.computeHmacSha256Signature(body, sessKey())).replace(/=+$/, ''); }
+function sessMake(email) {
+  const exp = Date.now() + SESS_DAYS * 864e5;
+  const body = Utilities.base64EncodeWebSafe(email + '|' + exp).replace(/=+$/, '');
+  return { tok: 'uf1:' + body + ':' + sessSig(body), exp };
+}
+function sessCheck(tok) {
+  const m = tok.match(/^uf1:([\w-]+):([\w-]+)$/);
+  if (!m || sessSig(m[1]) !== m[2]) throw new Error('signin');
+  let raw = m[1]; while (raw.length % 4) raw += '=';
+  const parts = Utilities.newBlob(Utilities.base64DecodeWebSafe(raw)).getDataAsString().split('|');
+  if (parts.length !== 2 || !(Number(parts[1]) > Date.now())) throw new Error('signin');
+  return { email: parts[0].toLowerCase(), name: '' };
+}
+
 function verify(tok) {
   if (!tok || typeof tok !== 'string' || tok.length > 4096) throw new Error('signin');
+  if (tok.indexOf('uf1:') === 0) return sessCheck(tok);
   const cache = CacheService.getScriptCache();
   const key = 'tok:' + Utilities.base64EncodeWebSafe(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, tok));
   const hit = cache.get(key);
