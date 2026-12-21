@@ -2694,7 +2694,7 @@ if (typeof module !== 'undefined') module.exports = { normText, fixRupee, fmt2, 
           plStatus(Object.keys(parsed.units).length + ' units. File last changed ' + String(file.modifiedTime || '').slice(0, 10) + '.');
         } else {
           await new Promise(r => setTimeout(r, 30));
-          const wb = XLSX.read(file.bytes, { type: 'array', cellNF: true });
+          const wb = XLSX.read(file.bytes, { type: 'array', cellNF: true, sheetStubs: true });
           const master = genReadMaster(XLSX, wb);
           const tpls = genTemplates(XLSX, wb);
           if (!tpls.length) throw new Error('Pricelist format not recognised: no "Unit Pricelist" sheet.');
