@@ -44,7 +44,9 @@ function doPost(e) {
   try { return out(handle(req)); }
   catch (x) { return out({ ok: false, err: String(x && x.message || x) }); }
 }
-function doGet() { return out({ ok: true, app: 'Unit Finder backend' }); }
+/* Change VERSION whenever this file changes: opening the /exec address shows it, so you can see which copy is live. */
+const VERSION = '2026-12-21 (30-day sign-in, ParQ City)';
+function doGet() { return out({ ok: true, app: 'Unit Finder backend', version: VERSION }); }
 function out(o) { return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON); }
 
 /* Run once from the editor (select setup, press Run) to create the sheets and grant access. */
