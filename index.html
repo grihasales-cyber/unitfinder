@@ -1462,10 +1462,13 @@ function genTemplates(XLSX, wb) {
     const ws = wb.Sheets[name];
     const rg = XLSX.utils.decode_range(ws['!ref']);
     const list = new Set();
-    for (let r = 0; r <= rg.e.r; r++) {
-      const x = ws[XLSX.utils.encode_cell({ r, c: 3 })];
+    const scan = c => { for (let r = 0; r <= rg.e.r; r++) {
+      const x = ws[XLSX.utils.encode_cell({ r, c })];
       if (x && x.v != null && String(x.v).trim()) list.add(genNorm(x.v));
-    }
+    } };
+    scan(3);
+    /* ParQ City Phase 2 keeps its unit list in column E, not D */
+    for (let c = 4; !list.size && c <= Math.min(rg.e.c, 10); c++) scan(c);
     const wm = name.match(/Wings?\s+([\d\s,&\-]+)/i);
     return { name, list, wings: wm ? parseWingList(wm[1]) : null };
   });
@@ -1617,14 +1620,56 @@ function pageIndexFor(wing, plan, override) {
    Many plan types share the same areas (wing 9 has eight plans of 2481.18 / 1617.83 sq ft), and the picklist
    and area statement pages list every unit and plan. So a page scores for showing the unit's areas, for
    showing the unit's plan code (e.g. "A4") or the unit number, and loses for being a list of many plans. */
+/* Consolidated presenters (several wings in one PDF, e.g. ParQ City "Wings 10-13 & 16-19"): keep only the
+   unit's own wing's pages, and when the pricelist gives no plan code, read it from that wing's Unit Picklist
+   (the unit's own entry, else the code most used by the same door). Returns null for single-wing files. */
+function fpWingScope(raws, row, unit) {
+  const w = row && row.wing != null && row.wing !== '' ? +row.wing : NaN;
+  if (!isFinite(w)) return null;
+  const pw = raws.map(r => { const m = String(r || '').match(/\bWing\s+(\d+)\b/i); return m ? +m[1] : null; });
+  if (new Set(pw.filter(x => x != null)).size < 2 || pw.indexOf(w) < 0) return null;
+  let plan = '';
+  const taken = [], alts = [];
+  const u = String(unit || '').trim();
+  if (!String(row.plan || '').trim() && /^\d{4,6}$/.test(u)) {
+    /* picklist text pairs each unit with its plan: "D2 16182" */
+    const exact = {}, byDoor = {};
+    raws.forEach((r, i) => {
+      if (pw[i] !== w || !/UNIT PICKLIST/i.test(r || '')) return;
+      const re = new RegExp('(?:^|\\s)([A-Z]{1,3}\\d{1,2})\\s+(\\d{' + u.length + '})(?=\\s|$)', 'g');
+      let m;
+      while ((m = re.exec(r))) {
+        exact[m[2]] = m[1];
+        if (m[2].slice(-1) === u.slice(-1)) byDoor[m[1]] = (byDoor[m[1]] || 0) + 1;
+      }
+    });
+    plan = exact[u] || Object.keys(byDoor).sort((a, b) => byDoor[b] - byDoor[a])[0] || '';
+    /* no readable entry for this door: rule out the plans the other doors use (mirror plans share areas) */
+    if (!plan) {
+      const doors = {};
+      Object.keys(exact).forEach(k => { const d = k.slice(-1); if (d === u.slice(-1)) return; (doors[d] = doors[d] || {})[exact[k]] = ((doors[d] || {})[exact[k]] || 0) + 1; });
+      Object.keys(doors).forEach(d => { const c = doors[d]; taken.push(Object.keys(c).sort((a, b) => c[b] - c[a])[0]); });
+    }
+    /* the area statement's door legend, e.g. "3 M3" or "4 HB1|H1|HA1" */
+    if (!plan) raws.forEach((r, i) => {
+      if (pw[i] !== w || !/AREA STATEMENT/i.test(r || '')) return;
+      const re = /(?:^|\s)(\d)\s+([A-Z]{1,3}\d{1,2}(?:\s*\|\s*[A-Z]{1,3}\d{1,2})*)(?=\s|$)/g;
+      let m;
+      while ((m = re.exec(r))) if (m[1] === u.slice(-1)) m[2].split('|').forEach(c => { c = c.trim(); if (alts.indexOf(c) < 0) alts.push(c); });
+    });
+  }
+  return { keep: pw.map(x => x === w), plan, taken, alts };
+}
 function fpPickPage(raws, row, unit) {
   const tok = s => new RegExp('(^|[^A-Za-z0-9])' + String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?![A-Za-z0-9])');
+  const scope = fpWingScope(raws, row, unit);
+  if (scope && scope.plan) row = Object.assign({}, row, { plan: scope.plan });
   const isPlot = !isFinite(row.carpet);
   const s2 = row.sba.toFixed(2), c2 = isPlot ? '' : row.carpet.toFixed(2);
   const plan = String(row.plan || '').trim().toUpperCase();
   const reP = plan ? tok(plan) : null;
   const reU = unit && String(unit).length >= 3 ? tok(unit) : null;
-  const scored = raws.map((raw, i) => {
+  let scored = raws.map((raw, i) => {
     const t = String(raw || '').replace(/[,\s]/g, '');
     const a = t.indexOf(s2) >= 0, b = !isPlot && t.indexOf(c2) >= 0;
     const codes = {};
@@ -1632,9 +1677,12 @@ function fpPickPage(raws, row, unit) {
     const list = Object.keys(codes).length >= 4 || /UNIT PICKLIST|AREA STATEMENT/.test(raw || '');
     const p = !!(reP && reP.test(raw || '')), u = !!(reU && reU.test(raw || ''));
     let sc = (a && b ? 6 : a ? 3 : b ? 1 : 0) + (p ? 8 : 0) + (u ? 4 : 0) - (list ? 30 : 0);
+    if (scope && !reP && !list && scope.taken.some(c => tok(c).test(raw || ''))) sc -= 6;
+    if (scope && !reP && !list && scope.alts.some(c => tok(c).test(raw || ''))) sc += 8;
     if (!a && !b) sc -= 5;
     return { i, sc, area: a && b, one: a !== b, p, u, list };
   }).filter(x => x.area || x.one);
+  if (scope) { const own = scored.filter(x => scope.keep[x.i]); if (own.length) scored = own; }
   if (!scored.length) return { idx: -1, others: [], exact: false };
   const best = Math.max.apply(null, scored.map(x => x.sc));
   const top = scored.filter(x => x.sc === best);
@@ -1808,7 +1856,8 @@ if (typeof module !== 'undefined') module.exports = { normText, fixRupee, fmt2, 
     { id: 'sacredgrove', name: 'Sacred Grove', title: 'SACRED GROVE', root: '1HHD0Kzth8aSEGwhZRthLPaAuxyGsTAFf', example: '' },
     { id: 'boulevard', name: 'Boulevard', title: 'BOULEVARD', root: '15YGrB-hScN5BXgSEMkrEpQfSQHh53kCW', example: '12' },
     { id: 'birdsong', name: 'Birdsong', title: 'BIRDSONG', root: '1_k27MGWp9EcBJAcLJJnaC44gRqJJOb8E', example: '' },
-    { id: 'crystalmeadows', name: 'Crystal Meadows', title: 'CRYSTAL MEADOWS', root: '15OMiNogda8hLCI6WdGjJJJaf_rPueD_i', example: '' }
+    { id: 'crystalmeadows', name: 'Crystal Meadows', title: 'CRYSTAL MEADOWS', root: '15OMiNogda8hLCI6WdGjJJJaf_rPueD_i', example: '' },
+    { id: 'parqcity', name: 'ParQ City', title: 'PARQ CITY', root: '1ORFo-XfMKcOVOYfvpZ7tvOlR8k9qN4pr', example: '10012' }
   ];
   let PROJ = PROJECTS.find(x => x.id === (function () { try { return localStorage.getItem('project'); } catch (e) { return null; } })()) || PROJECTS[0];
   DECODE_HOOK = function (u) {
