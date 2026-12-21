@@ -905,7 +905,8 @@ function evaluate(st) {
 
 /* Rows of the official sheet. */
 function buildRows(m) {
-  if (m.generic) return m.rows;
+  /* He asked: no "Rate in ₹/ sft" row on any cost sheet. */
+  if (m.generic) return m.rows.filter(r => !(r.t !== 'header' && /^\s*(basic\s+|plot\s+)?rate\b/i.test(r.label || '') && /(sft|sq\.?\s*ft|sqft|sq\.?\s*yd)/i.test(r.label || '')));
   const R = [];
   const rs = (x) => x;
   R.push({ t: 'header', label: 'Unit Particulars' });

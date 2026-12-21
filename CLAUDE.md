@@ -58,6 +58,7 @@ Neopolis annexure folder: 1T1hTsDPP7y1LIsR4iODwQ7MzojwdnPcW (one PDF per wing, e
 ## How it works
 - Unit number decoding (Sobha): `[Wing][Floor 2 digits][Door]`, e.g. 2132 = wing 2, floor 13, door 2. Ground floor = "GF".
 - Legacy Neopolis path: `parsePricelist` + `evaluate`. Kept unchanged.
+- Cost sheet rows: the pricelist's "Rate in ₹/ sft" row is left out of every cost sheet (he asked); `buildRows` filters it for the generic path (Neopolis legacy never had it).
 - Cost sheet heading: `unitSubtitle` cuts the pricelist's wing list ("Wing 5, 6, 7 ... 19 - Pricing & Payment Schedule") down to the unit's own wing (he asked). Left as is if the wing is not in the list.
 - Generic path for the other projects: a mini Excel formula evaluator runs each workbook's "Unit Pricelist" / "Plot wise Pricelist" template for the unit. The result is checked against the Master Pricelist total within Rs 1.
 - Drive discovery per project root (BFS 4 levels). Files are cached in IndexedDB by id + modifiedTime. Accepts .xlsx, .xlsm (Birdsong) and .xls.
