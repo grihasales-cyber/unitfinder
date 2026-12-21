@@ -1992,6 +1992,16 @@ if (typeof module !== 'undefined') module.exports = { normText, fixRupee, fmt2, 
     const out = []; let prev = '';
     lines.forEach(line => {
       if (/^note/i.test(line)) { prev = ''; return; }
+      /* ParQ City: "On Completion of Foundation Works or 30/06/2027 whichever is later in ₹ 8%" */
+      const dm = line.match(/(\d{1,2})\/(\d{1,2})\/(\d{4})/);
+      if (dm && +dm[2] >= 1 && +dm[2] <= 12) {
+        let name = line.replace(/\s*\bor\s+\d{1,2}\/\d{1,2}\/\d{4}.*$/i, '').replace(/\d{1,2}\/\d{1,2}\/\d{4}.*$/, '').replace(/^[\d.\s)\-–:|]+/, '').replace(/\s*in\s*₹.*$/i, '').replace(/[\s\-–:|,]+$/, '').trim();
+        if (name && prev && /^(on|upon|payable|completion)\b/i.test(prev) && !/^(on|upon|payable|completion)\b/i.test(name)) name = prev + ' ' + name;
+        if (!name) name = prev;
+        if (name) out.push({ name, y: +dm[3], m: +dm[2] - 1, d: +dm[1] });
+        prev = '';
+        return;
+      }
       const mm = line.match(MONRE);
       if (mm) {
         let name = line.replace(MONRE, '').replace(/^[\d.\s)\-–:|]+/, '').replace(/\d*(\.\d+)?\s*%/g, '').replace(/[\s\-–:|,]+$/, '').trim();
@@ -2010,7 +2020,7 @@ if (typeof module !== 'undefined') module.exports = { normText, fixRupee, fmt2, 
     return out;
   }
   const PAY_STOP = /₹|\bin\b|\bon\b|\bof\b|\bthe\b|\bat\b|\bto\b|\bfrom\b|\bcompletion\b|\bpayable\b|\brequest\b|\bletter\b|\bamount\b|\bpayment\b|\bapplication\b|\bdate\b|\bwork\b/g;
-  function payTok(t) { return String(t).toLowerCase().replace(PAY_STOP, ' ').replace(/[^a-z0-9 ]/g, ' ').split(/\s+/).filter(Boolean); }
+  function payTok(t) { return String(t).replace(/\bor\s+\d{1,2}\/\d{1,2}\/\d{4}\s+whichever\s+is\s+later/gi, ' ').toLowerCase().replace(PAY_STOP, ' ').replace(/[^a-z0-9 ]/g, ' ').split(/\s+/).filter(Boolean); }
   function payMatch(rest, stages) {
     const cand = [];
     rest.forEach((x, i) => stages.forEach((st, j) => {
@@ -2078,13 +2088,19 @@ if (typeof module !== 'undefined') module.exports = { normText, fixRupee, fmt2, 
     const rows = p.rest.map((x, i) => {
       const st = pay.stages && map[i] != null ? pay.stages[map[i]] : null;
       let when = null, status = 'nodate';
+      /* the pricelist's own date ("or 30/06/2027 whichever is later") wins over the annexure */
+      const ld = String(x.label || '').match(/\bor\s+(\d{1,2})\/(\d{1,2})\/(\d{4})\s+whichever/i);
       if (st && st.done) status = 'done';
+      else if (ld) {
+        when = new Date(+ld[3], +ld[2] - 1, +ld[1]);
+        status = when < d0 ? 'past' : when <= d30 ? 'soon' : 'later';
+      }
       else if (st && st.y != null) {
-        when = new Date(st.y, st.m + 1, 0);
+        when = st.d ? new Date(st.y, st.m, st.d) : new Date(st.y, st.m + 1, 0);
         status = when < d0 ? 'past' : when <= d30 ? 'soon' : 'later';
       } else if (st) status = 'demand';
       const ticked = status === 'past' && !!pay.ticks[x.short];
-      return { x, st, when, status, ticked, due: status === 'soon' || status === 'done' || ticked };
+      return { x, st, when, status, ticked, src: ld && status !== 'done' ? 'Pricelist' : 'Annexure', due: status === 'soon' || status === 'done' || ticked };
     });
     const overdue = rows.filter(r => (r.status === 'past' && r.ticked) || r.status === 'done'), soon = rows.filter(r => r.status === 'soon');
     const nowAmt = p.booking;
@@ -2123,8 +2139,8 @@ if (typeof module !== 'undefined') module.exports = { normText, fixRupee, fmt2, 
     /* the lines in section 2 show only their share; the amount is in "Payable in the next 30 days" */
     const pcOnly = (v, pc) => pc ? '<b>' + esc(pc) + '</b>' : fmt(v);
     h += tr('Rest of ' + esc(p.upto.map(x => x.short).join(' + ')) + ' after booking', pcOnly(p.remaining, restPc));
-    overdue.forEach(r => { h += tr(esc(r.x.short) + (r.when ? ' <small>(annexure ' + esc(bkFmt(r.when)) + ', demanded)</small>' : ' <small>(completed)</small>'), pcOnly(r.x.amount, pcOf(r.x))); });
-    soon.forEach(r => { h += tr(esc(r.x.short) + ' <small>(annexure ' + esc(bkFmt(r.when)) + ')</small>', pcOnly(r.x.amount, pcOf(r.x))); });
+    overdue.forEach(r => { h += tr(esc(r.x.short) + (r.when ? ' <small>(' + r.src.toLowerCase() + ' ' + esc(bkFmt(r.when)) + ', demanded)</small>' : ' <small>(completed)</small>'), pcOnly(r.x.amount, pcOf(r.x))); });
+    soon.forEach(r => { h += tr(esc(r.x.short) + ' <small>(' + r.src.toLowerCase() + ' ' + esc(bkFmt(r.when)) + ')</small>', pcOnly(r.x.amount, pcOf(r.x))); });
     h += tr('Payable in the next 30 days', amt(soonAmt, soonPc), true);
     h += head('3. Total');
     h += tr('Total in 30 days (1 + 2)', amt(total30, totalPc), true);
@@ -2140,10 +2156,10 @@ if (typeof module !== 'undefined') module.exports = { normText, fixRupee, fmt2, 
     h += tr('<b>Rest of ' + esc(p.upto.map(x => x.short).join(' + ')) + '</b><br><small>Due by ' + esc(bkFmt(d30)) + '</small>', '<b>' + fmt(p.remaining) + '</b>' + (restPc ? '<br><small>' + esc(restPc) + '</small>' : ''));
     rows.forEach(r => {
       let sub = '';
-      if (r.status === 'past') sub = 'Annexure ' + esc(bkFmt(r.when).replace(/^\d+\s/, '')) + ' (' + esc(bkFmt(r.when)) + '). Date has passed.<br><label style="display:flex;gap:8px;align-items:center;margin:6px 0 0;font-size:14px;color:inherit"><input type="checkbox" data-tick="' + esc(r.x.short) + '"' + (r.ticked ? ' checked' : '') + ' style="width:22px;height:22px;margin:0"> Already demanded, add to the next 30 days</label>';
+      if (r.status === 'past') sub = r.src + ' ' + esc(bkFmt(r.when).replace(/^\d+\s/, '')) + ' (' + esc(bkFmt(r.when)) + '). Date has passed.<br><label style="display:flex;gap:8px;align-items:center;margin:6px 0 0;font-size:14px;color:inherit"><input type="checkbox" data-tick="' + esc(r.x.short) + '"' + (r.ticked ? ' checked' : '') + ' style="width:22px;height:22px;margin:0"> Already demanded, add to the next 30 days</label>';
       else if (r.status === 'done') sub = '<b>Completed</b> per the annexure. Demand is due, added to the next 30 days.';
       else if (r.status === 'soon') sub = '<b>Due by ' + esc(bkFmt(r.when)) + '</b>, within 30 days.';
-      else if (r.status === 'later') sub = 'Annexure ' + esc(bkFmt(r.when).replace(/^\d+\s/, '')) + ', <b>' + monthsLeft(d0, r.when) + '</b>.';
+      else if (r.status === 'later') sub = r.src + ' ' + esc(bkFmt(r.when).replace(/^\d+\s/, '')) + ', <b>' + monthsLeft(d0, r.when) + '</b>.';
       else if (r.status === 'demand') sub = 'On demand. The annexure gives no fixed date.';
       else sub = pay.stages ? 'Not found in the annexure. On demand.' : 'Date not available.';
       h += tr('<b>' + esc(r.x.short) + '</b><br><small>' + sub + '</small>', amt(r.x.amount, pcOf(r.x)));
@@ -3065,7 +3081,10 @@ if (typeof module !== 'undefined') module.exports = { normText, fixRupee, fmt2, 
   /* ---------- floor plan, any project: find the page by the unit's areas ---------- */
   fp.texts = {}; fp.pick = '';
   const projWord = p => new RegExp(p.name.replace(/\s+/g, '[\\s_\\-]*'), 'i');
-  function rankFiles(list, wing, key, annex) {
+  function rankFiles(list, wing, key, annex, phase) {
+    /* ParQ City names its annexures by phase ("Payment Annexure Phase - 1"); the unit's phase comes from the
+       pricelist sheet that lists it ("Unit Pricelist - Phase 1") */
+    const rePh = phase ? new RegExp('phase[\\s_\\-\u2013.]*0*' + phase + '(?!\\d)', 'i') : null;
     /* "Wing 4", "Wing_04", "W4" (Magnus annexures), "Tower 4", "Block 4" */
     const reW = wing != null ? new RegExp('(^|[^a-z])(wing|w|tower|block)[\\s_\\-.]*0*' + wing + '(?!\\d)', 'i') : null;
     const reN = wing != null ? new RegExp('(^|[^\\d])0*' + wing + '(?!\\d)') : null;
@@ -3075,6 +3094,7 @@ if (typeof module !== 'undefined') module.exports = { normText, fixRupee, fmt2, 
       let sc = 0;
       if (reW && reW.test(hay)) sc += 4;
       else if (reN && reN.test(f.name)) sc += 1;
+      if (rePh) { if (rePh.test(hay)) sc += 4; else if (/phase[\s_\-\u2013.]*\d/i.test(hay)) sc -= 4; }
       const planLike = /presenter|floor\s*plan|layout|unit\s*plan|\bplans?\b/i.test(hay) || (reW && reW.test(hay));
       /* the unit number counts only as a number of its own in a plan-like file: Magnus unit 2015 must not
          pick "RTC 87.2 2015 to 2020.pdf" from the title documents */
@@ -3246,15 +3266,17 @@ if (typeof module !== 'undefined') module.exports = { normText, fixRupee, fmt2, 
       annSet([{ s: 'warn', t: 'Looking in Drive' + (w != null ? ' for wing ' + w : '') + '...', d: '' }]);
       const cands = (await discover(PROJ)).annex;
       if (my !== annDrive.token) return;
-      const ranked = rankFiles(cands, w, row.key, true);
+      const tpl = (() => { try { return genPickTemplate(pl.gen.tpls, row.key, row); } catch (e) { return null; } })();
+      const pm = tpl && String(tpl.name).match(/phase\s*[-\u2013]?\s*(\d+)/i), phase = pm ? pm[1] : '';
+      const ranked = rankFiles(cands, w, row.key, true, phase);
       const sel = $('#annPick');
       sel.innerHTML = '<option value="">Choose a file</option>' + ranked.map(r => '<option value="' + esc(r.f.id) + '">' + esc((r.f.folder ? r.f.folder + ' / ' : '') + r.f.name) + '</option>').join('');
-      const checks = [{ s: 'ok', t: 'Unit found', d: row.key + (w != null ? ', wing ' + w : '') }];
+      const checks = [{ s: 'ok', t: 'Unit found', d: row.key + (w != null ? ', wing ' + w : '') + (phase ? ', phase ' + phase + ' (pricelist sheet "' + tpl.name + '")' : '') }];
       if (!ranked.length) { paper.innerHTML = ''; checks.push({ s: 'fail', t: 'No annexure PDF in Drive', d: 'The ' + PROJ.name + ' folder has no annexure PDFs.' }); return annSet(checks); }
       let pickId = annGen.pick && ranked.some(r => r.f.id === annGen.pick) ? annGen.pick : '';
       let how = pickId ? 'chosen' : '';
       if (!pickId) {
-        if (ranked[0].sc >= 4 && (ranked.length === 1 || ranked[0].sc > ranked[1].sc)) { pickId = ranked[0].f.id; how = 'wing'; }
+        if (ranked[0].sc >= 4 && (ranked.length === 1 || ranked[0].sc > ranked[1].sc)) { pickId = ranked[0].f.id; how = phase ? 'phase' : 'wing'; }
         else if (ranked.length === 1) { pickId = ranked[0].f.id; how = 'only'; }
       }
       sel.value = pickId;
