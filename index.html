@@ -1627,8 +1627,12 @@ function pageIndexFor(wing, plan, override) {
 function fpWingScope(raws, row, unit) {
   const w = row && row.wing != null && row.wing !== '' ? +row.wing : NaN;
   if (!isFinite(w)) return null;
-  const pw = raws.map(r => { const m = String(r || '').match(/\bWing\s+(\d+)\b/i); return m ? +m[1] : null; });
-  if (new Set(pw.filter(x => x != null)).size < 2 || pw.indexOf(w) < 0) return null;
+  /* every "Wing N" label on each page: a page counts for the wing if any label names it
+     (Altair WING 2.pdf page 3 is headed "Wing 1" by mistake but says "Plan | Wing 2" below) */
+  const pw = raws.map(r => { const o = {}; (String(r || '').match(/\bWing\s+\d+\b/gi) || []).forEach(m => { o[+m.replace(/\D+/g, '')] = 1; }); return o; });
+  const has = i => !!pw[i][w];
+  const all = {}; pw.forEach(o => Object.keys(o).forEach(k => { all[k] = 1; }));
+  if (Object.keys(all).length < 2 || !pw.some((o, i) => has(i))) return null;
   let plan = '';
   const taken = [], alts = [];
   const u = String(unit || '').trim();
@@ -1636,7 +1640,7 @@ function fpWingScope(raws, row, unit) {
     /* picklist text pairs each unit with its plan: "D2 16182" */
     const exact = {}, byDoor = {};
     raws.forEach((r, i) => {
-      if (pw[i] !== w || !/UNIT PICKLIST/i.test(r || '')) return;
+      if (!has(i) || !/UNIT PICKLIST/i.test(r || '')) return;
       const re = new RegExp('(?:^|\\s)([A-Z]{1,3}\\d{1,2})\\s+(\\d{' + u.length + '})(?=\\s|$)', 'g');
       let m;
       while ((m = re.exec(r))) {
@@ -1653,13 +1657,13 @@ function fpWingScope(raws, row, unit) {
     }
     /* the area statement's door legend, e.g. "3 M3" or "4 HB1|H1|HA1" */
     if (!plan) raws.forEach((r, i) => {
-      if (pw[i] !== w || !/AREA STATEMENT/i.test(r || '')) return;
+      if (!has(i) || !/AREA STATEMENT/i.test(r || '')) return;
       const re = /(?:^|\s)(\d)\s+([A-Z]{1,3}\d{1,2}(?:\s*\|\s*[A-Z]{1,3}\d{1,2})*)(?=\s|$)/g;
       let m;
       while ((m = re.exec(r))) if (m[1] === u.slice(-1)) m[2].split('|').forEach(c => { c = c.trim(); if (alts.indexOf(c) < 0) alts.push(c); });
     });
   }
-  return { keep: pw.map(x => x === w), plan, taken, alts };
+  return { keep: pw.map((o, i) => has(i)), plan, taken, alts };
 }
 function fpPickPage(raws, row, unit) {
   const tok = s => new RegExp('(^|[^A-Za-z0-9])' + String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?![A-Za-z0-9])');
